@@ -1,0 +1,53 @@
+name: Stock watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      send_test_message:
+        description: "Send a Telegram test message instead of checking stock"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# Never run two checks at once, otherwise both may try to push state.json
+concurrency:
+  group: stock-watcher
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Send test message
+        if: ${{ inputs.send_test_message }}
+        run: python3 stock_watcher.py --test
+
+      - name: Check stock
+        if: ${{ !inputs.send_test_message }}
+        run: python3 stock_watcher.py --once
+
+      - name: Save state
+        if: ${{ !inputs.send_test_message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f state.json ]; then git add state.json; fi
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update stock state"
+          fi
+          # GitHub disables schedules after 60 days without activity; commit at least every 30 days
+          last_commit=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last_commit )) -gt 2592000 ]; then
+            git commit --allow-empty -m "chore: keep scheduled checks active"
+          fi
+          git push
